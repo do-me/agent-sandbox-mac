@@ -1,26 +1,36 @@
-# Claude Code Sandbox for Mac (Apple Container)
+# Agent Sandbox for Mac (Apple Container)
 
-Run [Claude Code](https://claude.ai/download) with `--dangerously-skip-permissions` inside an isolated Apple Container micro-VM on Apple Silicon. No Docker daemon eating RAM, sub-second startup. Drops you straight into interactive Claude.
+Run **Claude Code**, **OpenAI Codex**, **Google Antigravity CLI (`agy`)**, and **LM Studio Bionic** inside isolated [Apple Container](https://github.com/apple/container) micro-VMs on Apple Silicon. No Docker daemon eating RAM, sub-second startup, and full autonomy inside the sandbox.
 
-Your project files are bind-mounted into the container — Claude can read and write them, but everything else on your Mac is invisible.
+Your project directory is bind-mounted at `/workspace` — the agent can read and write your project files, while the rest of your Mac stays invisible.
+
+## Supported agents
+
+| Agent | Command | Autonomous mode | Sandbox state dir (host) | Env vars forwarded |
+|-------|---------|-----------------|--------------------------|--------------------|
+| **Claude Code** | `./sandbox.sh claude` | `--dangerously-skip-permissions` | `~/.config/agent-sandbox/claude` | `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` |
+| **OpenAI Codex** | `./sandbox.sh codex` | `--dangerously-bypass-approvals-and-sandbox` | `~/.config/agent-sandbox/codex` | `OPENAI_API_KEY`, `CODEX_API_KEY` |
+| **Antigravity CLI** | `./sandbox.sh antigravity` (or `agy`) | `--dangerously-skip-permissions` | `~/.config/agent-sandbox/antigravity` | `GEMINI_API_KEY`, `GOOGLE_GEMINI_BASE_URL` |
+| **Bionic (LM Studio)** | `./sandbox.sh bionic` (or `lmstudio`) | `lms link agent enable --yes` | None (inside container) | — |
 
 ## What this does
 
-- Builds a lightweight Debian container image with Claude Code pre-installed
-- Launches Claude Code in `--dangerously-skip-permissions` mode inside the container — no permission prompts (but note that claude might still ask for confirmation sometimes, so specify this in your prompt).
-- The container is **persistent** — auth tokens, installed tools, and caches survive between sessions
-- Your current directory is mounted at `/workspace` (read/write), so Claude works on your real files
+- Builds a lightweight Debian ARM64 image (`agent-sandbox`) with Claude Code, OpenAI Codex, and Antigravity CLI pre-installed, plus an optional `bionic` stage (`agent-sandbox-bionic`) adding LM Studio's `llmster`/`lms` headless runtime
+- Runs each agent in its own **persistent per-agent container** (`agent-sandbox-<agent>`) so credentials and state stay least-privilege
+- Stores sandbox agent auth/settings in **sandbox-dedicated directories** (`~/.config/agent-sandbox/<agent>`) instead of mounting your host `~/.claude`, `~/.codex`, or `~/.gemini` — preventing sandboxed agents from modifying host-executed hooks, MCP configs, or native macOS binaries while still keeping auth across resets
+- Mounts your current directory at `/workspace` (read/write) and `~/Downloads` at `/home/agent/Downloads` (read-only, if present)
+- Refuses to attach an existing container if you run it from a different project directory
 
-### What Claude can access inside the sandbox
+### What an agent can access inside the sandbox
 
 | Host path | Container path | Access |
 |-----------|---------------|--------|
-| Current directory (where you run the sandbox) | `/workspace` | read/write |
-| `~/.claude` | `/home/node/.claude` | read/write |
-| `~/Downloads` | `/home/node/Downloads` | read-only |
+| Current directory (at container creation) | `/workspace` | read/write |
+| `~/.config/agent-sandbox/<agent>` (not used for Bionic) | `/home/agent/.claude`, `.codex`, or `.gemini` | read/write |
+| `~/Downloads` (if present) | `/home/agent/Downloads` | read-only |
 | Internet | — | full |
 
-Everything else on your Mac is invisible to the container.
+No other host paths (including `~/.ssh`, `~/.aws`, or host agent configs) are mounted into the container.
 
 ## Requirements
 
@@ -43,107 +53,115 @@ It will prompt to install the default kernel — say yes.
 ### 2. Clone this repo
 
 ```bash
-git clone https://github.com/do-me/claude-sandbox-mac.git
-cd claude-sandbox-mac
+git clone https://github.com/do-me/agent-sandbox-mac.git
+cd agent-sandbox-mac
 ```
 
-### 3. Build the image
+### 3. Build the image(s)
 
 ```bash
-./build.sh
+./build.sh          # Lightweight 'agent-sandbox' image (Claude, Codex, Antigravity; ~1 min)
+./build.sh bionic   # Optional 'agent-sandbox-bionic' image (adds LM Studio llmster; ~1.4 GB download / ~2.8 GB)
+./build.sh all      # Build both images
 ```
 
-This builds the `claude-sandbox` image (~1 min). Re-run whenever you want to update the Claude CLI inside the sandbox.
-
-### 4. (Optional) Add a shell alias
-
-Add this to your `~/.zshrc` for quick access:
+To update the installed agent CLIs later, pass `--no-cache`:
 
 ```bash
-alias dev='/path/to/claude-sandbox-mac/sandbox.sh'
+./build.sh --no-cache
+./build.sh all --no-cache
 ```
 
-Then from any project directory:
+### 4. (Optional) Add shell aliases
+
+Add to your `~/.zshrc` (then run `source ~/.zshrc`) for quick access from any project directory:
 
 ```bash
-dev
+alias sandbox='/path/to/agent-sandbox-mac/sandbox.sh'
+alias sandbox-reset='/path/to/agent-sandbox-mac/reset.sh'
 ```
 
 ## Usage
 
-`cd` into any project, then run:
+`cd` into any project directory, then launch an agent:
 
 ```bash
-/path/to/claude-sandbox-mac/sandbox.sh
+# Claude Code
+sandbox claude
+sandbox claude --resume
+
+# OpenAI Codex
+sandbox codex
+sandbox codex resume --last
+
+# Google Antigravity CLI
+sandbox agy
+sandbox agy -c
+
+# LM Studio Bionic (headless remote agent host via LM Link)
+sandbox bionic
 ```
 
-Or if you set up the alias:
+### Authentication
 
-```bash
-dev
-```
+Because sandbox state is isolated from your macOS Keychain and native host agent directories, sign in once per agent (credentials then persist across `./reset.sh` under `~/.config/agent-sandbox/<agent>`):
 
-You land in interactive Claude with full permissions inside the sandbox.
-
-### Resume a previous conversation
-
-```bash
-dev --resume
-```
+- **Claude Code**: Export `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, or sign in interactively on first launch.
+- **OpenAI Codex**: Export `OPENAI_API_KEY` (or `CODEX_API_KEY`), or run `sandbox codex login --device-auth`.
+- **Antigravity CLI (`agy`)**: Run `sandbox agy login --no-browser` once (open the URL on your Mac and paste the code back), or set `"modelProvider": "gemini"` in `~/.config/agent-sandbox/antigravity/antigravity-cli/settings.json` and export `GEMINI_API_KEY`.
+- **Bionic (LM Studio)**: Bionic is a desktop/mobile GUI app whose headless Linux backend is `llmster` + `lms` over [LM Link](https://lmstudio.ai/docs/app/lm-link). After building with `./build.sh bionic`, running `sandbox bionic` starts `llmster`, prompts `lms login` if needed, enables LM Link + Agent Remote Control (`lms link agent enable --yes`), and keeps the container running in the background. Open **Bionic** on your Mac (or iOS), select the `agent-sandbox` remote device, and point your project at `/workspace`. Pass arguments to run `lms` commands directly (e.g. `sandbox bionic link status` or `sandbox bionic chat`).
 
 ### How persistence works
 
-The container is **persistent** — it keeps running (or stays stopped) between sessions:
+Each agent's container (`agent-sandbox-claude`, `agent-sandbox-codex`, `agent-sandbox-antigravity`, `agent-sandbox-bionic`) persists between sessions:
 
-- Auth tokens survive between sessions (no re-login)
-- Tools you `apt install` inside the container persist
-- Any in-container state (caches, temp files) stays
+- Packages installed with `sudo apt-get install` and in-container caches survive until you reset
+- Sandbox auth and settings under `~/.config/agent-sandbox/<agent>` survive resets (for Bionic, LM Link login stays inside `agent-sandbox-bionic` until reset)
+- Project files live on a bind mount, so edits are immediately reflected on your Mac
+- Need a shell inside a running sandbox? Run `container exec -it -u agent agent-sandbox-<agent> bash`
 
-Your project files and Claude config live on bind mounts (your Mac's filesystem), so they're always in sync.
+### Starting fresh & switching projects
 
-### Starting fresh
-
-To nuke the container and start clean:
+Each container is bound to the working directory where it was created. To switch projects or start clean:
 
 ```bash
-./reset.sh
+sandbox-reset claude        # Reset one agent (or ./reset.sh claude)
+sandbox-reset claude codex  # Reset multiple agents
+sandbox-reset               # Reset all agents
 ```
 
-Next run of `sandbox.sh` creates a fresh one. Your project files and `~/.claude` are untouched.
+Next run of `sandbox.sh <agent>` creates a fresh container for your current directory. Your project files and `~/.config/agent-sandbox/` are untouched.
 
-### After rebuilding the image
+### After rebuilding an image
 
-If you re-run `build.sh` to update the Claude CLI, reset the container to pick up the new image:
+Reset the container(s) so they pick up the rebuilt image:
 
 ```bash
-./build.sh
+./build.sh --no-cache
 ./reset.sh
-dev
+sandbox claude
 ```
 
 ## Caveats
 
-- **Apple Silicon only** — Apple Container does not run on Intel Macs.
-- **macOS 26+ required** — Apple Container requires macOS Tahoe. It will not work on older macOS versions.
-- **`--dangerously-skip-permissions` is on** — Claude can run arbitrary commands, install packages, make network requests, and modify any file in `/workspace` without asking. The container provides isolation from the rest of your Mac, but Claude has full control inside it.
-- **Bind mount = real files** — Changes Claude makes in `/workspace` are changes to your actual project files on disk. The sandbox isolates the *system*, not your mounted directories.
-- **Container resources are capped** — Default is 2 CPUs and 4 GB RAM. Edit `sandbox.sh` if you need more.
-- **Single workspace per session** — The container mounts `$(pwd)` at creation time. To work on a different project, you either `reset.sh` and re-run, or `exec` into the running container pointing at a new directory.
-- **No GUI/display** — The container is headless. Claude can't open browsers or GUI apps.
-- **API key handling** — If you use an API key instead of a subscription, export it before running:
-  ```bash
-  export ANTHROPIC_API_KEY="sk-ant-..."
-  dev
-  ```
+- **Apple Silicon & macOS 26+ only** — Apple Container requires Apple Silicon and macOS Tahoe or later.
+- **Autonomous mode is enabled** — Agents can run arbitrary commands, use `sudo` inside the VM, make network requests, and modify any file in `/workspace` without asking.
+- **Bind mount = real files** — Changes in `/workspace` modify your actual project files on disk (including git hooks or project scripts in that repo, which you should review before running locally on macOS).
+- **Resource limits** — Defaults to 2 CPUs and 4 GB RAM per container. Override at container creation with `SANDBOX_CPUS=4 SANDBOX_MEMORY=8G sandbox claude` (run `./reset.sh <agent>` first to resize an existing container).
+- **No GUI/display** — Containers are headless (for Bionic, use the Bionic GUI on your Mac/iOS connected over LM Link to the headless container).
 
 ## Troubleshooting
 
-**`container: command not found`** — Install Apple Container (step 1) or restart your terminal.
+**`container: command not found`** — Install Apple Container (step 1) and restart your terminal.
 
-**`container system start` needed** — The Apple Container service must be running. It persists across reboots, but if you see connection errors, run `container system start` again. `sandbox.sh` does this automatically.
+**`container system start` needed** — `build.sh`, `sandbox.sh`, and `reset.sh` start the Apple Container service automatically, but if you see connection errors run `container system start` manually.
 
-**Authentication** — If you use Claude with a subscription (not API key), your auth token lives in `~/.claude` which is mounted into the container. If auth fails, run `claude` on your host once to re-authenticate, then retry.
+**Workspace mismatch error** — An existing container is still bound to an earlier project directory. Run `./reset.sh <agent>` to recreate it for your current directory.
+
+**Image not found for Bionic** — Build the optional Bionic stage once with `./build.sh bionic`.
+
+**Bionic device not showing up** — Check status with `sandbox bionic link status`. Make sure you signed into the same LM Studio account in both Bionic on your Mac and `lms login` inside the container. Customize the device name with `BIONIC_DEVICE_NAME=my-sandbox sandbox bionic`.
 
 ## License
 
-MIT
+Apache-2.0 — see [LICENSE](LICENSE).
