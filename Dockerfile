@@ -3,14 +3,14 @@ FROM debian:bookworm-slim AS base
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    git curl sudo ca-certificates jq \
+    git curl sudo ca-certificates jq python3 \
     && rm -rf /var/lib/apt/lists/*
 
 RUN useradd -m -s /bin/bash agent \
     && echo "agent ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/agent \
     && chmod 0440 /etc/sudoers.d/agent \
-    && mkdir -p /workspace \
-    && chown agent:agent /workspace
+    && mkdir -p /workspace /home/agent/mounts /home/agent/.agents/skills \
+    && chown -R agent:agent /workspace /home/agent/mounts /home/agent/.agents
 
 USER agent
 ENV PATH="/home/agent/.local/bin:$PATH"
@@ -44,6 +44,7 @@ ENV PATH="/home/agent/.lmstudio/bin:$PATH"
 
 RUN curl -fsSL https://lmstudio.ai/install.sh \
     | PATH="/usr/sbin:/sbin:$PATH" bash -s -- --no-modify-path \
-    && test -x /home/agent/.lmstudio/bin/lms
+    && test -x /home/agent/.lmstudio/bin/lms \
+    && mkdir -p /home/agent/.lmstudio/skills
 
 WORKDIR /workspace
